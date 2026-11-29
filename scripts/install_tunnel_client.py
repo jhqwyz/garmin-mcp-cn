@@ -4,8 +4,8 @@ import json
 import os
 from pathlib import Path
 import platform
+import subprocess
 import tempfile
-from urllib.request import Request, urlopen
 from zipfile import ZipFile
 
 RELEASE_API = "https://api.github.com/repos/openai/tunnel-client/releases/latest"
@@ -21,9 +21,13 @@ def platform_asset_suffix() -> str:
 
 def main():
     target = Path(__file__).resolve().parents[1] / ".bin" / "tunnel-client"
-    request = Request(RELEASE_API, headers={"User-Agent": "garmin-mcp-web-installer"})
-    with urlopen(request, timeout=30) as response:
-        release = json.load(response)
+    print("正在查询 GitHub 上的官方 tunnel-client 版本…", flush=True)
+    # macOS curl avoids the Python TLS handshake timeout seen on this network.
+    curl = ["curl", "--fail", "--location", "--show-error", "--connect-timeout", "15",
+            "--max-time", "300", "--retry", "2", "--proto", "=https", "--proto-redir", "=https"]
+    release = json.loads(subprocess.check_output([
+        *curl, "--silent", "--max-time", "45", "--user-agent", "garmin-mcp-web-installer", RELEASE_API,
+    ]))
     suffix = platform_asset_suffix()
     matches = [a for a in release["assets"] if a["name"].startswith("tunnel-client-v") and a["name"].endswith(suffix)]
     if len(matches) != 1:
@@ -38,9 +42,9 @@ def main():
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="garmin-tunnel-install-") as temporary:
         archive = Path(temporary) / "client.zip"
-        with urlopen(download, timeout=120) as response, archive.open("wb") as output:
-            while chunk := response.read(1024 * 1024):
-                output.write(chunk)
+        print(f"正在下载 {asset['name']}（{asset['size'] / 1024 / 1024:.1f} MB）…", flush=True)
+        subprocess.run([*curl, "--progress-bar", "--output", str(archive), download], check=True)
+        print("正在校验 SHA-256 并安装…", flush=True)
         with archive.open("rb") as source:
             actual = hashlib.file_digest(source, "sha256").hexdigest()
         if actual != digest.removeprefix("sha256:"):
@@ -60,4 +64,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except subprocess.CalledProcessError as error:
+        raise SystemExit("GitHub 下载失败，请检查网络或代理后重新运行安装脚本。") from error

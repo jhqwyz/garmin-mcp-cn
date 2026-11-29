@@ -20,6 +20,35 @@ def read_secret(name: str) -> str | None:
     return value or None
 
 
+def get_provider() -> str:
+    provider = os.getenv("GARMIN_PROVIDER", "connect").strip().lower()
+    if provider not in {"connect", "personal"}:
+        raise ValueError("GARMIN_PROVIDER must be connect or personal")
+    return provider
+
+
+def personal_key_path() -> Path:
+    filename = "personal-cn.key" if is_china() else "personal-global.key"
+    return Path(os.getenv("GARMIN_PERSONAL_API_KEY_FILE") or (
+        Path.home() / ".config" / "garmin-mcp" / filename
+    )).expanduser()
+
+
+def read_personal_key() -> str:
+    key = os.getenv("GARMIN_PERSONAL_API_KEY")
+    if key is not None and os.getenv("GARMIN_PERSONAL_API_KEY_FILE") is not None:
+        raise ValueError("Must only provide one of GARMIN_PERSONAL_API_KEY and GARMIN_PERSONAL_API_KEY_FILE")
+    if key is None:
+        try:
+            key = personal_key_path().read_text().strip()
+        except OSError:
+            raise ValueError("Personal API Key not found. Run garmin-mcp-auth --provider personal first.") from None
+    key = key.strip()
+    if not key or len(key) > 32768 or any(not 33 <= ord(c) <= 126 for c in key):
+        raise ValueError("Personal API Key must be a non-empty printable ASCII value without whitespace")
+    return key
+
+
 def auth_error_message(error: Exception) -> str:
     """Map errors to actionable text without copying response bodies or tokens."""
     from garminconnect import (

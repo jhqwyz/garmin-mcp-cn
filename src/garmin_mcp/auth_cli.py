@@ -4,8 +4,10 @@ import getpass
 import os
 import sys
 import tempfile
+from pathlib import Path
 from garminconnect import Garmin
-from garmin_mcp.config import is_china, read_secret, auth_error_message
+from garmin_mcp.config import is_china, read_secret, auth_error_message, get_provider, personal_key_path, read_personal_key
+from garmin_mcp.personal_api import PersonalApiClient, PersonalApiError, PROFILE_PATH
 from garmin_mcp.token_utils import (
     get_token_path, token_exists, validate_tokens, has_legacy_tokens,
 )
@@ -69,11 +71,55 @@ def verify_tokens(token_path: str) -> bool:
     return valid
 
 
+def authenticate_personal(*, verify: bool = False, force_reauth: bool = False) -> bool:
+    client = None
+    try:
+        path = personal_key_path()
+        save = not verify and (force_reauth or (
+            not os.getenv("GARMIN_PERSONAL_API_KEY") and not path.is_file()
+        ))
+        if save:
+            region = "cn" if is_china() else "com"
+            print(f"Create a Key at https://connect.garmin.{region}/app/settings/personalApiToken")
+            key = getpass.getpass("Garmin Personal API Key (hidden): ").strip()
+        else:
+            key = read_personal_key()
+        client = PersonalApiClient(key, china=is_china())
+        client.get(PROFILE_PATH)
+        if save:
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            descriptor, temporary = tempfile.mkstemp(prefix=".personal-", dir=path.parent)
+            try:
+                with os.fdopen(descriptor, "w") as output:
+                    output.write(key + "\n")
+                os.replace(temporary, path)
+            finally:
+                Path(temporary).unlink(missing_ok=True)
+        print(f"Personal API {'China' if is_china() else 'Global'} connection verified.")
+        if save:
+            print(f"Key saved to {path} (owner-only permissions).")
+        return True
+    except PersonalApiError as error:
+        print(str(error), file=sys.stderr)
+        return False
+    except (OSError, ValueError):
+        print("Could not load or save Personal API Key. Check the Key file and configuration.", file=sys.stderr)
+        return False
+    except (EOFError, KeyboardInterrupt):
+        print("Key setup cancelled.", file=sys.stderr)
+        return False
+    finally:
+        if client is not None:
+            client.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description="Sign in locally to Garmin and save native credentials")
     parser.add_argument("--token-path", help="Native credential directory or JSON file")
     parser.add_argument("--verify", action="store_true")
     parser.add_argument("--force-reauth", action="store_true")
+    parser.add_argument("--provider", choices=("connect", "personal"), default=get_provider())
+    parser.add_argument("--api-key-file", help="Local Personal API Key file")
     region = parser.add_mutually_exclusive_group()
     region.add_argument("--china", action="store_true", help="Use the garmin.cn account region")
     region.add_argument("--global", dest="global_region", action="store_true")
@@ -82,6 +128,11 @@ def main():
         os.environ["GARMIN_IS_CN"] = "true"
     elif args.global_region:
         os.environ["GARMIN_IS_CN"] = "false"
+    if args.api_key_file:
+        os.environ["GARMIN_PERSONAL_API_KEY_FILE"] = args.api_key_file
+    if args.provider == "personal":
+        success = authenticate_personal(verify=args.verify, force_reauth=args.force_reauth)
+        raise SystemExit(0 if success else 1)
     path = args.token_path or get_token_path()
     success = verify_tokens(path) if args.verify else authenticate(path, args.force_reauth)
     raise SystemExit(0 if success else 1)

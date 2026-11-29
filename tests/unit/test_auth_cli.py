@@ -84,3 +84,56 @@ def test_china_cli_selects_region_before_authentication(monkeypatch, tmp_path):
     assert exit_info.value.code == 0
     assert auth_cli.is_china()
     authenticate.assert_called_once_with(str(tmp_path), False)
+
+
+def test_personal_key_is_verified_then_saved_privately(monkeypatch, tmp_path):
+    path = tmp_path / "private" / "cn.key"
+    monkeypatch.delenv("GARMIN_PERSONAL_API_KEY", raising=False)
+    monkeypatch.setenv("GARMIN_PERSONAL_API_KEY_FILE", str(path))
+    monkeypatch.setenv("GARMIN_IS_CN", "true")
+    monkeypatch.setattr(auth_cli.getpass, "getpass", lambda _: "synthetic-personal-key")
+    client = Mock()
+    constructor = Mock(return_value=client)
+    monkeypatch.setattr(auth_cli, "PersonalApiClient", constructor)
+    assert auth_cli.authenticate_personal()
+    constructor.assert_called_once_with("synthetic-personal-key", china=True)
+    assert path.read_text().strip() == "synthetic-personal-key"
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert path.parent.stat().st_mode & 0o777 == 0o700
+    client.get.assert_called_once_with(auth_cli.PROFILE_PATH)
+    client.close.assert_called_once()
+
+
+def test_invalid_replacement_key_preserves_current_key(monkeypatch, tmp_path, capsys):
+    path = tmp_path / "cn.key"
+    path.write_text("existing-key")
+    monkeypatch.setenv("GARMIN_PERSONAL_API_KEY_FILE", str(path))
+    monkeypatch.setattr(auth_cli.getpass, "getpass", lambda _: "replacement-key")
+    client = Mock()
+    client.get.side_effect = auth_cli.PersonalApiError("Garmin denied access (403).")
+    monkeypatch.setattr(auth_cli, "PersonalApiClient", Mock(return_value=client))
+    assert not auth_cli.authenticate_personal(force_reauth=True)
+    assert path.read_text() == "existing-key"
+    assert "replacement-key" not in capsys.readouterr().err
+
+
+def test_personal_verify_does_not_prompt_or_overwrite_key(monkeypatch, tmp_path):
+    path = tmp_path / "cn.key"
+    path.write_text("existing-key")
+    monkeypatch.delenv("GARMIN_PERSONAL_API_KEY", raising=False)
+    monkeypatch.setenv("GARMIN_PERSONAL_API_KEY_FILE", str(path))
+    prompt = Mock(side_effect=AssertionError("must not prompt"))
+    monkeypatch.setattr(auth_cli.getpass, "getpass", prompt)
+    monkeypatch.setattr(auth_cli, "PersonalApiClient", Mock(return_value=Mock()))
+    assert auth_cli.authenticate_personal(verify=True)
+    assert path.read_text() == "existing-key"
+
+
+def test_personal_cli_bypasses_native_authentication(monkeypatch):
+    monkeypatch.setattr("sys.argv", ["garmin-mcp-auth", "--china", "--provider", "personal", "--verify"])
+    verify = Mock(return_value=True)
+    monkeypatch.setattr(auth_cli, "authenticate_personal", verify)
+    with pytest.raises(SystemExit) as exit_info:
+        auth_cli.main()
+    assert exit_info.value.code == 0
+    verify.assert_called_once_with(verify=True, force_reauth=False)

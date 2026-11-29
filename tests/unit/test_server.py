@@ -1,6 +1,7 @@
 """Verify the externally exposed server is read-only, not only annotated so."""
 from unittest.mock import Mock
 import json
+import threading
 import pytest
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
@@ -63,3 +64,14 @@ async def test_sleep_without_stage_metrics_keeps_available_data():
     assert data["date"] == "2026-10-01"
     assert data["sleep_hours"] == 8
     assert "deep_sleep_percent" not in data
+
+
+async def test_native_requests_run_off_the_event_loop():
+    main_thread = threading.get_ident()
+    client = Mock()
+    def sleep_data(_):
+        assert threading.get_ident() != main_thread
+        return {"dailySleepDTO": {"sleepTimeSeconds": 28800}}
+    client.get_sleep_data.side_effect = sleep_data
+    result = await server.create_app(client).call_tool("get_sleep_summary", {"date": "2026-11-17"})
+    assert json.loads(result[0].text)["sleep_hours"] == 8
